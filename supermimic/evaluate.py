@@ -26,6 +26,7 @@ parser.add_argument("--watch", action="store_true")
 parser.add_argument("--ckpt", type=str, default=None, help="evaluate one checkpoint")
 parser.add_argument("--record", type=str, default=None, help="save trajectories (npz) for rendering")
 parser.add_argument("--motion_dir", type=str, default=os.path.join(REPO, "data", "lafan1_g1"))
+parser.add_argument("--wandb_project", type=str, default=None, help="log each scored checkpoint to this wandb project")
 parser.add_argument("--every", type=int, default=1, help="evaluate every n-th checkpoint")
 add_launcher_args(parser)
 args = parser.parse_args()
@@ -110,6 +111,15 @@ with launch_simulation(sim_cfg, args):
         done = {int(l.split(",")[0]) for l in open(out_csv).read().strip().splitlines()[1:]}
     else:
         open(out_csv, "w").write("iteration,train_wall_h,saved_at,eval_at,norm_return,norm_return_framew,n_failed,failed\n")
+    wb = None
+    if args.wandb_project:
+        import wandb
+
+        run = os.path.basename(os.path.normpath(args.run_dir))
+        wb = wandb.init(project=args.wandb_project, group=run, name=f"{run}/eval", id=f"{run}-eval", resume="allow",
+                        dir=args.run_dir)  # fmt: skip
+        wb.define_metric("iteration")
+        wb.define_metric("eval/*", step_metric="iteration")
     while True:
         ckpts = sorted(glob.glob(os.path.join(args.run_dir, "ckpt_*.pt")))
         todo = [c for c in ckpts if int(os.path.basename(c)[5:11]) not in done]
@@ -123,6 +133,10 @@ with launch_simulation(sim_cfg, args):
             open(out_csv, "a").write(line)
             json.dump(res, open(c.replace(".pt", "_eval.json"), "w"), indent=1)
             print(f"[eval] it {it} ({ck['wall_time'] / 3600:.2f} h): norm return {res['norm_return']:.4f}, failed {res['n_failed']}/{C} ({time.time() - t0:.0f}s)", flush=True)
+            if wb is not None:
+                wb.log({"iteration": it, "eval/norm_return": res["norm_return"], "eval/norm_return_framew": res["norm_return_framew"],
+                        "eval/n_failed": res["n_failed"], "eval/train_wall_h": ck["wall_time"] / 3600,
+                        **{f"eval_clip/{k}": v for k, v in res["per_clip"].items()}})  # fmt: skip
             done.add(it)
         if not args.watch:
             break

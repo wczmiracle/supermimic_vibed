@@ -42,6 +42,7 @@ parser.add_argument("--motion_dir", type=str, default=os.path.join(REPO, "data",
 parser.add_argument("--log_dir", type=str, default=os.path.join(REPO, "logs", "run"))
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--resume", type=str, default=None)
+parser.add_argument("--wandb_project", type=str, default=None, help="also log train_log.csv rows to this wandb project")
 parser.add_argument("--amp", type=str, default="bf16", choices=["none", "bf16"], help="autocast dtype for MLP matmuls")
 add_launcher_args(parser)
 args = parser.parse_args()
@@ -293,8 +294,18 @@ with launch_simulation(sim_cfg, args):
     if start_it == 0:
         collect(args.warmup_steps, stats)
     log_f = open(os.path.join(args.log_dir, "train_log.csv"), "a")
+    LOG_COLS = "iteration,wall_h,sim_steps,wm_loss,wm_err8,pi_loss,v_loss,imag_rew,pi_gradnorm,imag_survival,sim_rew,ep_len,ep_ret_norm,term_frac,it_per_s,lr".split(",")
     if start_it == 0:
-        log_f.write("iteration,wall_h,sim_steps,wm_loss,wm_err8,pi_loss,v_loss,imag_rew,pi_gradnorm,imag_survival,sim_rew,ep_len,ep_ret_norm,term_frac,it_per_s,lr\n")
+        log_f.write(",".join(LOG_COLS) + "\n")
+    wb = None
+    if args.wandb_project:
+        import wandb
+
+        run = os.path.basename(os.path.normpath(args.log_dir))
+        wb = wandb.init(project=args.wandb_project, group=run, name=f"{run}/train", id=f"{run}-train", resume="allow",
+                        config=vars(args), dir=args.log_dir)  # fmt: skip
+        wb.define_metric("iteration")
+        wb.define_metric("train/*", step_metric="iteration")
     t_start = time.time() - wall_offset
     t_log = time.time()
     step_acc = 0.0
@@ -334,6 +345,8 @@ with launch_simulation(sim_cfg, args):
                    mean(agg["gn"]), mean(agg["surv"]), mean(stats["r"]), mean(stats["ep_len"]), mean(stats["ep_ret"]), term_frac, ips, lr]  # fmt: skip
             log_f.write(",".join(f"{x:.6g}" if isinstance(x, float) else str(x) for x in row) + "\n")
             log_f.flush()
+            if wb is not None:
+                wb.log({"iteration": it + 1, **{f"train/{k}": v for k, v in zip(LOG_COLS[1:], row[1:])}})
             print(f"it {it + 1} | {wall_h:.3f} h | wm {row[3]:.4f} e8 {row[4]:.4f} | pi {row[5]:.3f} v {row[6]:.4f} imag_r {row[7]:.3f} surv {row[9]:.3f} "
                   f"| sim_r {row[10]:.3f} ep_len {row[11]:.1f} ep_ret {row[12]:.3f} term {term_frac:.2f} | {ips:.2f} it/s", flush=True)  # fmt: skip
             stats = {k: [] for k in stats}
